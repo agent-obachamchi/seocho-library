@@ -17,8 +17,6 @@ input[type=search],select,button{font:inherit;min-height:48px;border-radius:8px;
 select{grid-column:1/-1;width:100%}
 form button{background:#fff;color:#0b5d63;font-weight:700;border:0;cursor:pointer}
 :focus-visible{outline:3px solid #f0b663;outline-offset:2px}
-.chk{display:flex;align-items:center;gap:10px;min-height:44px;grid-column:1/-1}
-.chk input{width:20px;height:20px;accent-color:#f0b663}
 #recent{display:flex;flex-wrap:wrap;gap:8px;padding-top:16px}
 #recent button,.more{min-height:44px;cursor:pointer}
 #msg{padding:18px 0 4px;color:var(--sub)}
@@ -40,16 +38,17 @@ footer{padding:20px 0 40px;color:var(--sub);font-size:14px}
 </style></head><body>
 <header><div class="in"><h1>서초 도서예약 확인</h1>
 <form id="f"><input type="search" id="q" placeholder="책 제목, 저자, ISBN" aria-label="책 제목, 저자, ISBN" autocomplete="off" enterkeyhint="search"><button>검색</button>
-<select id="lib" aria-label="도서관"><option value="ALL">전체 도서관</option></select>
-<label class="chk"><input type="checkbox" id="only">예약 가능한 책만 보기</label></form></div></header>
+<select id="lib" aria-label="도서관"><option value="ALL">소장 도서관: 전체</option></select>
+<select id="view" aria-label="보기"><option value="yj">양재역 책나르샤 가능한 책만</option><option value="ok">예약 가능한 책만</option><option value="all">전체 상태 보기</option></select></form></div></header>
 <main class="in"><div id="recent"></div><div id="msg" role="status"></div><div id="out"></div>
-<footer>대출 중인 책만 예약할 수 있습니다. 한 권당 최대 5명, 1인당 최대 3권입니다. 실제 예약은 도서관 사이트에 로그인해서 하세요. 도서관 공식 앱이 아닙니다.</footer></main>
+<footer>양재역은 양재역스마트도서관입니다. 책나르샤는 서가에 있는 책만 되고, 양재역에 같은 책이 있으면 신청할 수 없습니다. 예약은 대출 중인 책만 됩니다. 양재역 기기 규격(21×29.7×12cm)보다 큰 책은 신청이 거절될 수 있습니다. 신청은 도서관 사이트에 로그인해서 하세요. 도서관 공식 앱이 아닙니다.</footer></main>
 <script>{
 const API='https://public.seocholib.or.kr',$=i=>document.getElementById(i);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 const OK='예약가능',NOW='바로대출',NO='예약불가',RANK={[OK]:0,[NOW]:1,[NO]:2},CLS={[OK]:'ok',[NOW]:'now',[NO]:'no'};
-let editions=[],limit=10,ctl=null,note='';
+const YJ='999990';// 양재역스마트도서관
+let pickup=null,editions=[],limit=10,ctl=null,note='';
 
 async function call(path,body,signal){
   const r=await fetch(API+path,{signal,...(body&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
@@ -58,6 +57,14 @@ async function call(path,body,signal){
   if(j.result?.code!=='Y'||!j.contents)throw new Error(j.result?.message||'응답 오류');
   return j.contents;
 }
+// 사이트의 '책나르샤' 버튼과 같은 기준
+const narsha=b=>{if(!('isActiveMutualLoanYn' in b))throw new Error('사이트 응답 형식이 바뀌었습니다');return b.isActiveMutualLoanYn==='Y'&&b.mutualLoanLimitYn!=='Y'};
+// 양재역이 지금 수령처 목록에 있는지. 목록은 책과 무관하게 같아서 한 권으로 확인한다. 확인 실패는 null
+async function checkPickup(list,signal){
+  const b=list.find(narsha);if(!b)return null;
+  try{const c=await call('/api/kolas/mutualLoan/apply/libList?bookKey='+encodeURIComponent(b.bookKey),null,signal);return c.libList.some(l=>l.aplLibCode===YJ)}
+  catch(e){if(e.name==='AbortError')throw e;return null}
+}
 // 도서관 사이트의 '도서예약' 버튼과 같은 기준
 function judge(b){
   if(!('isActiveResvYn' in b)||!b.loanStatus)throw new Error('사이트 응답 형식이 바뀌었습니다');
@@ -65,35 +72,38 @@ function judge(b){
   if(b.isActiveResvYn==='Y'&&b.reserveLimitYn!=='Y')return[OK,b.workingStatus];
   return[NO,b.reserveLimitMessage||(b.smartlibYn==='Y'?'스마트도서관 자료, ':'')+b.workingStatus];
 }
-function group(list){
+function group(list,lib){
   const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Seoul'}),m=new Map();
   for(const b of list){
     const k=(b.isbn||b.originalTitle+b.originalAuthor+b.pubYear)+'|'+b.volTitle;
     if(!m.has(k))m.set(k,{b,copies:[]});
     const[v,why]=judge(b),due=(b.returnPlanDate||'').replaceAll('.','-');
-    m.get(k).copies.push({v,why,due,late:!!due&&due<today,wait:b.reservationCount,lib:b.libName,shelf:b.shelfLocName,call:b.callNo});
+    m.get(k).copies.push({yj:narsha(b),za:b.manageCode==='ZA'&&v===NOW,extra:lib!=='ALL'&&b.manageCode!==lib,v,why,due,late:!!due&&due<today,wait:b.reservationCount,lib:b.libName,shelf:b.shelfLocName,call:b.callNo});
   }
+  // 수령 도서관에 같은 책이 대출가능이면 책나르샤 신청 불가(도서관 규정)
+  for(const e of m.values())e.here=e.copies.some(c=>c.za);
   for(const e of m.values())e.copies.sort((x,y)=>RANK[x.v]-RANK[y.v]||x.wait-y.wait||x.late-y.late||(x.due||'9999').localeCompare(y.due||'9999'));
   return[...m.values()];
 }
 function copyRow(c){
-  const p=[c.why];
+  const yj=$('view').value==='yj',p=[c.why];
+  if(c.yj&&!yj&&pickup!==false)p.push('책나르샤 대상');
   if(c.v!==NOW)p.push(`예약 ${c.wait}명`);
   if(c.due)p.push(`반납예정 ${c.due}${c.late?' (연체중)':''}`);
-  return`<li><b>${esc(c.lib)}</b><b class="${CLS[c.v]}">${c.v}</b><span class="sub">${esc(p.join(' · '))}<br>${esc(c.shelf)} ${esc(c.call)}</span></li>`;
+  return`<li><b>${esc(c.lib)}</b><b class="${yj&&!c.za?'ok':CLS[c.v]}">${yj&&!c.za?'책나르샤 가능':c.v}</b><span class="sub">${esc(p.join(' · '))}<br>${esc(c.shelf)} ${esc(c.call)}</span></li>`;
 }
 function draw(){
-  const only=$('only').checked,has=e=>e.copies.some(c=>c.v===OK),list=only?editions.filter(has):editions;
+  const view=$('view').value,pass=e=>c=>view==='yj'?(e.here?c.za:c.yj&&!c.extra&&pickup!==false):!c.extra&&(view==='all'||c.v===OK),list=editions.filter(e=>e.copies.some(pass(e)));
   $('out').innerHTML=list.slice(0,limit).map((e,i)=>{
-    const b=e.b,n=v=>e.copies.filter(c=>c.v===v).length,cs=only?e.copies.filter(c=>c.v===OK):e.copies;
+    const b=e.b,n=v=>e.copies.filter(c=>c.v===v&&!c.extra).length,cs=e.copies.filter(pass(e));
     const img=/^https:\/\//.test(b.coverUrl||'')?`<img src="${esc(b.coverUrl)}" alt="" loading="lazy">`:'<span></span>';
-    return`<article><div class="book">${img}<div><h2>${esc(b.originalTitle)}${b.volTitle?' ['+esc(b.volTitle)+']':''}</h2><p class="sub">${esc(b.originalAuthor)} · ${esc(b.originalPublisher)} ${esc(b.pubYear)}</p><p class="sum">${[OK,NOW,NO].filter(n).map(v=>`<span class="${CLS[v]}">${v} ${n(v)}권</span>`).join(' · ')}</p></div></div><details${i===0?' open':''}><summary>도서관별 상태 ${cs.length}권</summary><ul>${cs.map(copyRow).join('')}</ul></details><a class="go" href="${API}/KeywordSearchResult/${encodeURIComponent(b.isbn||b.originalTitle)}" target="_blank" rel="noopener">도서관 사이트에서 예약하기</a></article>`}).join('')
+    return`<article><div class="book">${img}<div><h2>${esc(b.originalTitle)}${b.volTitle?' ['+esc(b.volTitle)+']':''}</h2><p class="sub">${esc(b.originalAuthor)} · ${esc(b.originalPublisher)} ${esc(b.pubYear)}</p><p class="sum">${view==='yj'?e.here?'<span class="now">양재역에 있음, 바로 대출</span>':`<span class="ok">양재역으로 받을 수 있는 책 ${cs.length}권</span>`:[OK,NOW,NO].filter(n).map(v=>`<span class="${CLS[v]}">${v} ${n(v)}권</span>`).join(' · ')}</p></div></div><details${i===0?' open':''}><summary>도서관별 상태 ${cs.length}권</summary><ul>${cs.map(copyRow).join('')}</ul></details><a class="go" href="${API}/KeywordSearchResult/${encodeURIComponent(b.isbn||b.originalTitle)}" target="_blank" rel="noopener">도서관 사이트에서 ${view==='yj'&&!e.here?'책나르샤 신청':view==='ok'?'예약':'보'}${view==='all'||view==='yj'&&e.here?'기':'하기'}</a></article>`}).join('')
     +(list.length>limit?`<button class="more" id="more">더 보기 (${list.length-limit}종 남음)</button>`:'');
-  if(editions.length)$('msg').textContent=(list.length?`책 ${list.length}종`:'지금 예약할 수 있는 책이 없습니다. 필터를 끄면 전체 상태를 볼 수 있습니다.')+note;
+  if(editions.length)$('msg').textContent=(list.length?`책 ${list.length}종`:view==='yj'?(pickup===false?'지금은 양재역을 책나르샤 수령처로 고를 수 없습니다.':'양재역으로 책나르샤 신청할 수 있는 책이 없습니다. 모두 대출 중이면 예약 가능한 책만으로 바꿔 보세요.'):view==='all'?'고른 도서관에는 이 책이 없습니다.':'지금 예약할 수 있는 책이 없습니다. 전체 상태 보기로 바꿔 보세요.')+(view==='yj'&&pickup===null&&list.some(e=>!e.here)?' (양재역 수령 가능 여부는 확인하지 못했습니다. 신청 화면에서 확인해 주세요.)':'')+note;
 }
 function recent(){$('recent').innerHTML=store.get('recent',[]).map(k=>`<button type="button">${esc(k)}</button>`).join('')}
 async function search(){
-  let k=$('q').value.trim();if(!k)return $('q').focus();
+  const lib=$('lib').value;let k=$('q').value.trim();if(!k)return $('q').focus();
   if(/^[\d-]+$/.test(k)&&k.replaceAll('-','').length===13)k=k.replaceAll('-','');
   ctl?.abort();const me=ctl=new AbortController();
   editions=[];limit=10;note='';$('out').innerHTML='';$('msg').textContent='찾는 중입니다…';$('q').blur();
@@ -101,12 +111,13 @@ async function search(){
   try{
     const seen=new Map();let total=0;
     for(let page=1;page<=5;page++){
-      const c=await call('/api/search/seocho',{searchKeyword:k,pubFormCode:'MO',page,display:100,article:'SCORE',order:'DESC',manageCode:[$('lib').value]},me.signal);
+      const c=await call('/api/search/seocho',{searchKeyword:k,pubFormCode:'MO',page,display:100,article:'SCORE',order:'DESC',manageCode:lib==='ALL'||lib==='ZA'?[lib]:[lib,'ZA']},me.signal);
       total=c.totalCount;for(const b of c.bookList)seen.set(b.bookKey,b);
       if(page>=c.totalPage)break;
     }
+    const at=await checkPickup([...seen.values()],me.signal);
     if(ctl!==me)return;
-    editions=group(seen.values());
+    pickup=at;editions=group(seen.values(),lib);
     if(seen.size<total)note=` (전체 ${total}권 중 ${seen.size}권만 확인했습니다. 검색어를 더 자세히 입력해 보세요.)`;
     $('msg').textContent='검색 결과가 없습니다.';draw();
     if(editions.length){store.set('recent',[k,...store.get('recent',[]).filter(x=>x!==k)].slice(0,6));recent()}
@@ -115,7 +126,8 @@ async function search(){
 }
 $('f').addEventListener('submit',e=>{e.preventDefault();search()});
 $('lib').addEventListener('change',()=>{store.set('lib',$('lib').value);if($('q').value.trim())search()});
-$('only').addEventListener('change',()=>{limit=10;draw()});
+$('view').addEventListener('change',()=>{store.set('view',$('view').value);limit=10;draw()});
+{const v=store.get('view','yj');if([...$('view').options].some(o=>o.value===v))$('view').value=v}
 $('recent').addEventListener('click',e=>{if(e.target.tagName==='BUTTON'){$('q').value=e.target.textContent;search()}});
 $('out').addEventListener('click',e=>{if(e.target.id==='more'){limit+=10;draw()}});
 $('out').addEventListener('error',e=>{if(e.target.tagName==='IMG')e.target.style.visibility='hidden'},true);
